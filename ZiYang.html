@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Space Invaders Foundation</title>
+        <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            min-height: 100%;
+            background: #111;
+            color: #fff;
+            font-family: Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        body {
+            background: #080808;
+        }
+
+        #game-container {
+            width: 640px;
+            height: 480px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.08);
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: block;
+            border: 2px solid #444;
+        }
+    </style>
+    </head>
+    <body>
+        <div id="game-container">
+            <canvas id="gameCanvas" width="640" height="480"></canvas>
+        </div>
+
+        <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        const player = {
+            width: 44,
+            height: 16,
+            x: canvas.width / 2 - 22,
+            y: canvas.height - 50,
+            speed: 260,
+            dx: 0,
+            color: '#0ff',
+        };
+
+        const invaderConfig = {
+            rows: 5,
+            cols: 11,
+            pixelSize: 2,
+            paddingX: 14,
+            paddingY: 18,
+            offsetTop: 50,
+            offsetLeft: 40,
+            baseSpeed: 40,
+            speedMultiplier: 1,
+            dropDistance: 14,
+            colors: ['#8fd', '#f8d', '#df8', '#8df', '#fd8'],
+        };
+
+        invaderConfig.width = 11 * invaderConfig.pixelSize;
+        invaderConfig.height = 8 * invaderConfig.pixelSize;
+        invaderConfig.speed = invaderConfig.baseSpeed * invaderConfig.speedMultiplier;
+
+        const gameState = {
+            score: 0,
+            level: 1,
+            scorePerRow: [10, 20, 30, 40, 60],
+            levelSpeedMultiplier: 1.05,
+            isGameOver: false,
+            restartKey: 'Enter',
+        };
+
+        const combatState = {
+            playerLives: 3,
+            playerBullets: [],
+            invaderBullets: [],
+            bulletSpeed: 240,
+            fireCooldown: 0.35,
+            fireTimer: 0,
+            invaderFireRate: 1.2,
+            invaderFireTimer: 0,
+        };
+
+        const invaderPatterns = [
+            [
+                '00111001100',
+                '01111111110',
+                '11111111111',
+                '11110101111',
+                '01111111110',
+                '00101110100',
+                '01100000110',
+                '11000000011',
+            ],
+            [
+                '00100100100',
+                '01111111110',
+                '11111111111',
+                '11101101111',
+                '11111111111',
+                '00101110100',
+                '01100000110',
+                '11000000011',
+            ],
+            [
+                '00100000100',
+                '01101101110',
+                '11111111111',
+                '11111111111',
+                '01111111110',
+                '00101010100',
+                '01001001010',
+                '10000000001',
+            ],
+        ];
+
+        const audioState = {
+            ctx: null,
+        };
+
+        const keys = {
+            ArrowLeft: false,
+            ArrowRight: false,
+            Space: false,
+        };
+
+        let invaders = [];
+        let invaderDirection = 1;
+
+        function initAudio() {
+            if (!audioState.ctx) {
+                audioState.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+        }
+
+        function playTone(frequency, duration, type = 'sine', volume = 0.15) {
+            if (!audioState.ctx) {
+                return;
+            }
+            const now = audioState.ctx.currentTime;
+            const oscillator = audioState.ctx.createOscillator();
+            const gain = audioState.ctx.createGain();
+            oscillator.type = type;
+            oscillator.frequency.value = frequency;
+            gain.gain.setValueAtTime(volume, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+            oscillator.connect(gain);
+            gain.connect(audioState.ctx.destination);
+            oscillator.start(now);
+            oscillator.stop(now + duration);
+        }
+
+        function playShootSound() {
+            initAudio();
+            playTone(880, 0.08, 'square', 0.12);
+        }
+
+        function playExplosionSound() {
+            initAudio();
+            playTone(250, 0.12, 'triangle', 0.16);
+            playTone(520, 0.08, 'square', 0.1);
+        }
+
+        function playGameOverSound() {
+            initAudio();
+            playTone(200, 0.4, 'sawtooth', 0.2);
+            setTimeout(() => playTone(160, 0.3, 'square', 0.18), 150);
+        }
+
+        window.addEventListener('keydown', (event) => {
+            if (event.code === 'ArrowLeft') {
+                keys.ArrowLeft = true;
+            }
+            if (event.code === 'ArrowRight') {
+                keys.ArrowRight = true;
+            }
+            if (event.code === 'Space') {
+                if (gameState.isGameOver) {
+                    resetGame();
+                } else {
+                    keys.Space = true;
+                    event.preventDefault();
+                }
+            }
+            if (event.code === gameState.restartKey && gameState.isGameOver) {
+                resetGame();
+            }
+        });
+
+        window.addEventListener('keyup', (event) => {
+            if (event.code === 'ArrowLeft') {
+                keys.ArrowLeft = false;
+            }
+            if (event.code === 'ArrowRight') {
+                keys.ArrowRight = false;
+            }
+            if (event.code === 'Space') {
+                keys.Space = false;
+            }
+        });
+
+        function createInvaders() {
+            invaders = [];
+
+            for (let row = 0; row < invaderConfig.rows; row += 1) {
+                for (let col = 0; col < invaderConfig.cols; col += 1) {
+                    const type = row < 2 ? 0 : row < 4 ? 1 : 2;
+                    const x = invaderConfig.offsetLeft + col * (invaderConfig.width + invaderConfig.paddingX);
+                    const y = invaderConfig.offsetTop + row * (invaderConfig.height + invaderConfig.paddingY);
+                    invaders.push({
+                        x,
+                        y,
+                        row,
+                        col,
+                        type,
+                        color: invaderConfig.colors[row],
+                        alive: true,
+                    });
+                }
+            }
+        }
+
+        function createBullet(x, y, dy, color) {
+            return {
+                x,
+                y,
+                dy,
+                width: 3,
+                height: 10,
+                color,
+            };
+        }
+
+        function resetGame() {
+            gameState.score = 0;
+            gameState.level = 1;
+            gameState.isGameOver = false;
+            invaderDirection = 1;
+            invaderConfig.speedMultiplier = 1;
+            invaderConfig.speed = invaderConfig.baseSpeed;
+            combatState.playerLives = 3;
+            combatState.playerBullets = [];
+            combatState.invaderBullets = [];
+            combatState.fireTimer = 0;
+            combatState.invaderFireTimer = 0;
+            player.x = canvas.width / 2 - player.width / 2;
+            createInvaders();
+        }
+
+        function playerFire() {
+            if (combatState.fireTimer > 0 || gameState.isGameOver) {
+                return;
+            }
+
+            initAudio();
+            playShootSound();
+            const bulletX = player.x + player.width / 2 - 1.5;
+            const bulletY = player.y - 10;
+            combatState.playerBullets.push(createBullet(bulletX, bulletY, -combatState.bulletSpeed, '#0ff'));
+            combatState.fireTimer = combatState.fireCooldown;
+        }
+
+        function invaderFire(deltaTime) {
+            if (gameState.isGameOver) {
+                return;
+            }
+
+            combatState.invaderFireTimer -= deltaTime;
+            if (combatState.invaderFireTimer > 0) {
+                return;
+            }
+
+            const aliveInvaders = invaders.filter((invader) => invader.alive);
+            if (aliveInvaders.length === 0) {
+                return;
+            }
+
+            const columnMap = {};
+            aliveInvaders.forEach((invader) => {
+                const key = invader.col;
+                if (!columnMap[key] || columnMap[key].row < invader.row) {
+                    columnMap[key] = invader;
+                }
+            });
+            const bottomInvaders = Object.values(columnMap);
+            const shooter = bottomInvaders[Math.floor(Math.random() * bottomInvaders.length)];
+
+            combatState.invaderBullets.push(createBullet(shooter.x + invaderConfig.width / 2 - 1.5, shooter.y + invaderConfig.height, combatState.bulletSpeed, '#f55'));
+            combatState.invaderFireTimer = combatState.invaderFireRate / gameState.level + Math.random() * 0.8;
+        }
+
+        function rectsIntersect(a, b) {
+            return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+        }
+
+        function checkLevelComplete() {
+            const anyAlive = invaders.some((invader) => invader.alive);
+            if (!anyAlive) {
+                gameState.level += 1;
+                invaderConfig.speedMultiplier *= gameState.levelSpeedMultiplier;
+                invaderConfig.speed = invaderConfig.baseSpeed * invaderConfig.speedMultiplier;
+                combatState.playerBullets = [];
+                combatState.invaderBullets = [];
+                invaderDirection = 1;
+                createInvaders();
+            }
+        }
+
+        function checkGameOver() {
+            if (combatState.playerLives <= 0) {
+                gameState.isGameOver = true;
+                playGameOverSound();
+                return;
+            }
+
+            const hitsPlayer = invaders.some((invader) => invader.alive && invader.y + invaderConfig.height >= player.y);
+            if (hitsPlayer) {
+                gameState.isGameOver = true;
+                playGameOverSound();
+            }
+        }
+
+        function updateBullets(deltaTime) {
+            combatState.playerBullets.forEach((bullet) => {
+                bullet.y += bullet.dy * deltaTime;
+            });
+
+            combatState.invaderBullets.forEach((bullet) => {
+                bullet.y += bullet.dy * deltaTime;
+            });
+
+            combatState.playerBullets = combatState.playerBullets.filter((bullet) => {
+                if (bullet.y + bullet.height < 0) {
+                    return false;
+                }
+
+                for (const invader of invaders) {
+                    if (!invader.alive) {
+                        continue;
+                    }
+
+                    const invaderRect = {
+                        x: invader.x,
+                        y: invader.y,
+                        width: invaderConfig.width,
+                        height: invaderConfig.height,
+                    };
+
+                    if (rectsIntersect(bullet, invaderRect)) {
+                        invader.alive = false;
+                        gameState.score += gameState.scorePerRow[invader.row];
+                        playExplosionSound();
+                        return false;
+                    }
+                }
+
+                return true;
+            });
+
+            combatState.invaderBullets = combatState.invaderBullets.filter((bullet) => {
+                if (bullet.y > canvas.height) {
+                    return false;
+                }
+
+                const playerRect = {
+                    x: player.x,
+                    y: player.y,
+                    width: player.width,
+                    height: player.height,
+                };
+
+                if (rectsIntersect(bullet, playerRect)) {
+                    combatState.playerLives -= 1;
+                    playExplosionSound();
+                    if (combatState.playerLives <= 0) {
+                        gameState.isGameOver = true;
+                        playGameOverSound();
+                    } else {
+                        player.x = canvas.width / 2 - player.width / 2;
+                    }
+                    return false;
+                }
+
+                return true;
+            });
+
+            checkLevelComplete();
+        }
+
+        function updateInvaders(deltaTime) {
+            const motion = invaderConfig.speed * deltaTime * invaderDirection;
+            let leftmost = canvas.width;
+            let rightmost = 0;
+
+            invaders.forEach((invader) => {
+                if (!invader.alive) {
+                    return;
+                }
+                invader.x += motion;
+                leftmost = Math.min(leftmost, invader.x);
+                rightmost = Math.max(rightmost, invader.x + invaderConfig.width);
+            });
+
+            if (leftmost <= 0 || rightmost >= canvas.width) {
+                invaderDirection *= -1;
+                invaders.forEach((invader) => {
+                    if (invader.alive) {
+                        invader.y += invaderConfig.dropDistance;
+                    }
+                });
+            }
+
+            checkGameOver();
+        }
+
+        function update(deltaTime) {
+            if (gameState.isGameOver) {
+                return;
+            }
+
+            player.dx = 0;
+
+            if (keys.ArrowLeft) {
+                player.dx = -player.speed;
+            }
+            if (keys.ArrowRight) {
+                player.dx = player.speed;
+            }
+
+            player.x += player.dx * deltaTime;
+            player.x = Math.max(0, Math.min(canvas.width - player.width, player.x));
+
+            if (keys.Space) {
+                playerFire();
+            }
+
+            if (combatState.fireTimer > 0) {
+                combatState.fireTimer -= deltaTime;
+            }
+
+            updateInvaders(deltaTime);
+            invaderFire(deltaTime);
+            updateBullets(deltaTime);
+        }
+
+        function drawInvader(invader) {
+            ctx.fillStyle = invader.color;
+            const pattern = invaderPatterns[invader.type];
+
+            for (let row = 0; row < pattern.length; row += 1) {
+                const line = pattern[row];
+                for (let col = 0; col < line.length; col += 1) {
+                    if (line[col] === '1') {
+                        ctx.fillRect(
+                            invader.x + col * invaderConfig.pixelSize,
+                            invader.y + row * invaderConfig.pixelSize,
+                            invaderConfig.pixelSize,
+                            invaderConfig.pixelSize,
+                        );
+                    }
+                }
+            }
+        }
+
+        function drawInvaders() {
+            invaders.forEach((invader) => {
+                if (invader.alive) {
+                    drawInvader(invader);
+                }
+            });
+        }
+
+        function drawBullets() {
+            combatState.playerBullets.forEach((bullet) => {
+                ctx.fillStyle = bullet.color;
+                ctx.fillRect(bullet.x, bullet.y, bullet.width, bullet.height);
+            });
+
+            combatState.invaderBullets.forEach((bullet) => {
+                ctx.fillStyle = bullet.color;
+                ctx.fillRect(bullet.x, bullet.y, bullet.width, bullet.height);
+            });
+        }
+
+        function drawPlayer() {
+            ctx.fillStyle = player.color;
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y + player.height);
+            ctx.lineTo(player.x + player.width / 2, player.y);
+            ctx.lineTo(player.x + player.width, player.y + player.height);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        function drawScore() {
+            ctx.fillStyle = '#fff';
+            ctx.font = '16px Arial';
+            ctx.fillText(`Score: ${gameState.score}`, 10, 22);
+            ctx.fillText(`Level: ${gameState.level}`, canvas.width - 100, 22);
+        }
+
+        function drawPlayerLives() {
+            ctx.fillStyle = '#fff';
+            ctx.font = '16px Arial';
+            ctx.fillText(`Lives: ${combatState.playerLives}`, 10, 42);
+        }
+
+        function drawGameOver() {
+            ctx.fillStyle = '#fff';
+            ctx.font = '28px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 10);
+            ctx.font = '18px Arial';
+            ctx.fillText(`Final Score: ${gameState.score}`, canvas.width / 2, canvas.height / 2 + 20);
+            ctx.fillText(`Press ${gameState.restartKey} to restart`, canvas.width / 2, canvas.height / 2 + 50);
+            ctx.textAlign = 'left';
+        }
+
+        function clear() {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        let lastTime = 0;
+
+        function gameLoop(timestamp) {
+            const deltaTime = (timestamp - lastTime) / 1000;
+            lastTime = timestamp;
+
+            update(deltaTime);
+            clear();
+            drawInvaders();
+            drawBullets();
+            drawPlayer();
+            drawScore();
+            drawPlayerLives();
+
+            if (gameState.isGameOver) {
+                drawGameOver();
+            }
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        resetGame();
+        requestAnimationFrame(gameLoop);
+    </script>
+    </body>
+</html>
